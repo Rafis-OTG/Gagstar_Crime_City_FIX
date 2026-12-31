@@ -1,0 +1,1280 @@
+--- /dev/null
++++ src/Crowd.java
+@@ -0,0 +1,40 @@
++import java.io.DataInputStream;
++import java.io.IOException;
++// Used only to rank an already valid background spawn candidate.
++final class Crowd {
++ static byte[] area;
++ static boolean selecting;
++ static void load(Class cls)throws IOException{
++  area=null;selecting=false;
++  DataInputStream in=new DataInputStream(cls.getResourceAsStream(f.bK==0?"/area0":"/area1"));
++  try{
++   byte[] buf=new byte[f.bK==0?20480:25088];in.readFully(buf);area=buf;
++  }finally{in.close();}
++ }
++ static int capacity(int at){
++  if(area==null||at<0||at>=area.length*2)return 0;
++  return (area[at>>1]>>((at&1)*4))&15;
++ }
++ static int score(int value,int at){
++  if(!selecting||area==null)return value;
++  int room=capacity(at);if(room==0)return 0;
++  int x=at%Town.cols*24+12,y=at/Town.cols*24+12,used=0;
++  for(c p=f.eK[2];p!=null;p=p.o){
++   if(p.j[0]<=0||!Town.near(p,x,y,107))continue;
++   if(++used>=room)return 0;
++  }
++  // Existing minimum distance, on-screen exclusion, and obstacle checks
++  // have already run. Bound the gain to keep small streets populated.
++  return (value>>4)*(12+Math.min(room-used,9));
++ }
++ static int cars(c p,int x,int y,int dx,int dy,int length){
++  if(f.du>=0||f.cb!=0)return 0;
++  int busy=0;
++  for(c q=f.eK[3];q!=null;q=q.o)if(q!=p&&q.i[0]==6&&Town.managed(q)){
++   int u=(q.a>>8)-x,v=(q.b>>8)-y;
++   if(Math.abs(u*dy-v*dx)<32&&Math.abs(u*dx+v*dy)<350)busy++;
++  }
++  // Score only. Do not prohibit a necessary route or remove a vehicle.
++  return busy*96*480/Math.max(300,Math.min(length,960));
++ }
++}
+--- /dev/null
++++ src/Curb.java
+@@ -0,0 +1,109 @@
++// Only the car actually vacated by Town.resolve during a street arrest.
++// Do not treat other parked cars, player vehicles or mission actors as abandoned.
++final class Curb {
++ static c unloading,guest,vehicle;
++ static int token,passenger,age,carId;
++ static c[] waiting=new c[10];
++ static int[] ids=new int[10],from=new int[10];
++ static void release(){guest=vehicle=null;age=0;}
++ static void reset(){
++  release();unloading=null;
++  for(int n=0;n<waiting.length;n++)waiting[n]=null;
++ }
++ static void before(){
++  c v=Town.first;
++  unloading=null;
++  if(Town.incident==1&&v!=null&&v.i[0]==6&&Town.serialA==v.routeId&&Town.street()
++     &&Street.ambient(v)&&v.ems==0&&(v.e&32)==0&&v!=f.bI&&Street.routed(v)){
++   unloading=v;token=v.routeId;
++  }
++ }
++ static boolean parked(c v,int serial){
++  return v!=null&&v.routeId==serial&&v.i[0]==5&&v.i[6]==0&&v.j[0]>0&&v.ems==0&&
++   v.i[14]>0&&v.i[14]<9&&(v.e&32)==0&&v.h==0&&Street.ambient(v)&&Street.routed(v)&&
++   v!=f.bI&&v!=f.bJ&&v!=f.bU&&v!=f.bV&&v!=f.bW&&v!=f.dW&&v!=Street.car&&v!=Town.target&&
++   Right.present(v,3)&&Town.road(v.a>>8,v.b>>8);
++ }
++ static boolean eligible(c p){
++  return p!=null&&Town.potential(p)&&p!=Town.thief&&p!=Town.first&&p!=Town.second&&p!=Town.unit&&
++   p!=f.bJ&&p!=f.dW&&p!=Street.rider&&p.N==null&&Street.ambient(p)&&!Street.cop(p);
++ }
++ static boolean active(){
++  return Town.street()&&Town.incident==0&&Town.thief==null&&!f.dJ&&!f.dI&&!f.dH&&!f.cg&&!f.cj&&!f.bv;
++ }
++ static boolean nearPlayer(c v){
++  c p=f.bI;
++  if(p.i[0]!=4)return Town.near(p,v.a>>8,v.b>>8,95);
++  int d=Town.dir(v),x=(p.a-v.a)>>8,y=(p.b-v.b)>>8;
++  return Math.abs(x*Town.dx[d]+y*Town.dy[d])<=49&&Math.abs(x*Town.dy[d]-y*Town.dx[d])<=26;
++ }
++ static void step(){
++  c v=unloading;unloading=null;
++  if(!Town.street()){reset();return;}
++  if(v!=null&&Town.incident==3&&parked(v,token)){
++   for(int n=0;n<waiting.length;n++)if(waiting[n]==null){
++    waiting[n]=v;ids[n]=token;from[n]=Right.tick;break;
++   }
++  }
++  if(guest!=null&&(!active()||!parked(vehicle,carId)||nearPlayer(vehicle)||guest.routeId!=passenger||
++     !eligible(guest)||!Right.present(guest,2)||++age>38))release();
++  for(int n=0;n<waiting.length;n++){
++   v=waiting[n];if(v==null)continue;
++   if(!parked(v,ids[n])){waiting[n]=null;continue;}
++   if(guest!=null||!active()||Right.tick-from[n]<65||(Right.tick&3)!=0||nearPlayer(v))continue;
++   int x=v.a>>8,y=v.b>>8,d=Town.dir(v),best=145*145;
++   c pick=null;
++   for(c p=f.eK[2];p!=null;p=p.o){
++    if(!eligible(p)||!Town.near(p,x,y,145)||Right.id(p,true)>=0)continue;
++    int a=(p.a>>8)-x,b=(p.b>>8)-y;
++    if(Town.land(x+a,y+b)!=1||Math.abs(a*Town.dx[d]+b*Town.dy[d])>86||
++       Math.abs(a*Town.dy[d]-b*Town.dx[d])<20||a*a+b*b>=best||!Town.openLine(p,v))continue;
++    best=a*a+b*b;pick=p;
++   }
++   if(pick!=null){vehicle=v;carId=v.routeId;guest=pick;passenger=pick.routeId;age=0;}
++  }
++ }
++ static boolean approach(c p){
++  if(guest!=p)return false;
++  c v=vehicle;
++  if(p.routeId!=passenger||!eligible(p)||!active()||!parked(v,carId)||nearPlayer(v)){
++   release();return false;
++  }
++  int x=v.a>>8,y=v.b>>8,u=p.a>>8,w=p.b>>8,d=Town.dir(v);
++  int along=(u-x)*Town.dx[d]+(w-y)*Town.dy[d];
++  int cross=(w-y)*Town.dx[d]-(u-x)*Town.dy[d];
++  if(Math.abs(along)<=23&&Math.abs(cross)<=37&&Math.abs(cross)>=15&&Town.openLine(p,v)){
++   if(age<3){Street.stop(p);return true;}
++   if(Town.near(f.bI,u,w,15)){release();return false;}
++   // The existing actor boards at the door. Do not rotate or displace
++   // the vehicle, replace its route, or synthesize another driver.
++   // Arrest can interrupt the last part of a turn. In that case the
++   // old approach point may already be behind the vehicle. Keep the
++   // route and move that point forward within the same directed edge.
++   // c.O chooses c.c(false) / c.d(false) from the sign of i[3].
++   // Parking cleared it while preserving both the angle and i[15].
++   int delta=(v.i[15]-v.i[1]+16)&15;
++   if(v.i[15]>=0)v.i[3]=(byte)(delta==0?0:delta<8?1:-1);
++   int out=v.i[15]>>2;
++   if(out>=0&&out<4&&v.L==-1){
++    int[] row=f.aD[v.i[5]];int at=v.i[4]*7;
++    int a=Town.dx[out],b=Town.dy[out];
++    int alongRoad=(row[at]-x)*a+(row[at+1]-y)*b;
++    if(alongRoad>=18&&((v.J>>8)-x)*a+((v.K>>8)-y)*b<=0){
++     int gap=Math.min(48,alongRoad-18);
++     if(a!=0)v.J=(row[at]-gap*a)<<8;else v.K=(row[at+1]-gap*b)<<8;
++    }
++   }
++   release();f.a(2,p);
++   v.i[0]=6;v.i[6]=0;v.i[13]=-1;v.N=null;v.city=2;v.f=-1;
++   v.permit=0;v.delay=0;v.idle=0;v.blockedAt=0;v.l=200;v.m=0;
++   v.e&=~(0x200000|0x40|0x18);v.homeX=v.a;v.homeY=v.b;v.f(0);v.e();
++   return true;
++  }
++  int s=cross>=0?27:-27;
++  if(!Town.path(p,x-Town.dy[d]*s,y+Town.dx[d]*s,false,4)){
++   release();return false;
++  }
++  return true;
++ }
++}
+--- /dev/null
++++ src/Depth.java
+@@ -0,0 +1,64 @@
++import javax.microedition.lcdui.Graphics;
++// Merge the visible ground anchors into W(1), then use the same anchors and
++// the actor motion snapshot to merge into the six Smooth display positions.
++final class Depth {
++ static int[] x=new int[32],y=new int[32],pose=new int[32];
++ static int[] at=new int[256],base=new int[256],dy=new int[256];
++ static int shown,n,actors,read,last,seq;
++ static void start(){
++  n=shown=actors=0;last=-1;seq=Smooth.serial;
++  if(!Ways.ready||Town.signals==null||f.bg[13]==null||f.dJ)return;
++  for(int j=0;j<Town.signals.length;j+=3){
++   int u=Town.signals[j]+f.bn,v=Town.signals[j+1]+f.bo;
++   if(u< -66||u>306||v< -42||v>422)continue;
++   int t=(j/3)*2,g=Ways.lamp[t],d=Ways.lamp[t+1];
++   int k=n++;
++   while(k>0&&v<y[k-1]){x[k]=x[k-1];y[k]=y[k-1];pose[k]=pose[k-1];k--;}
++   x[k]=u;y[k]=v;pose[k]=3+2*Town.signals[j+2]+(Right.green(g,d)?1:0)+(Town.signals[j+1]<24?16:0);
++  }
++ }
++ static void merge(Graphics gr,int limit,int vx,int vy){
++  if(shown>=n||y[shown]+vy>limit)return;
++  int u=gr.getClipX(),v=gr.getClipY(),w=gr.getClipWidth(),h=gr.getClipHeight(),color=gr.getColor();
++  boolean rec=Smooth.active;
++  Smooth.active=false;
++  try{
++   gr.setClip(0,18,240,276);
++   do{
++    int j=shown++;
++    if(pose[j]<16)f.bg[13].a(gr,pose[j],x[j]+vx,y[j]+vy,0,0,0);
++    else{
++     // World y=2. The camera cannot pan above the northern kerb.
++     // Suspend only the original light head from that boundary.
++     int top=Math.max(18,y[j]+vy),height=Math.min(294,y[j]+vy+23)-top;
++     if(height<=0)continue;
++     gr.setClip(0,top,240,height);
++     f.bg[13].a(gr,pose[j]-16,x[j]+vx,y[j]+vy+65,0,0,0);
++     gr.setClip(0,18,240,276);
++    }
++   }while(shown<n&&y[shown]+vy<=limit);
++  }finally{Smooth.active=rec;gr.setClip(u,v,w,h);gr.setColor(color);}
++ }
++ static void actor(c p,int layer){
++  Smooth.actor(p);
++  if(layer!=1||n==0)return;
++  int b=(p.b>>8)+f.bo;
++  if(Smooth.active&&actors<at.length){at[actors]=Smooth.count;base[actors]=b;dy[actors++]=Smooth.camY-Smooth.moveY;}
++  merge(f.an,b,0,0);
++ }
++ static void end(int layer){
++  if(layer!=1||n==0)return;
++  last=Smooth.active?Smooth.count:-1;
++  merge(f.an,32767,0,0);
++ }
++ static void play(int cur,int sub){
++  if(last<0||seq!=Smooth.serial||cur>last||n==0)return;
++  if(cur==0)read=shown=0;
++  if(shown>=n||(read>=actors||at[read]>cur)&&cur!=last)return;
++  int vx=Smooth.part(Smooth.camX,sub),vy=Smooth.part(Smooth.camY,sub);
++  while(read<actors&&at[read]<=cur){
++   merge(Smooth.screen,base[read]+Smooth.part(dy[read],sub),vx,vy);read++;
++  }
++  if(cur==last)merge(Smooth.screen,32767,vx,vy);
++ }
++}
+--- /dev/null
++++ src/Guide.java
+@@ -0,0 +1,32 @@
++// Independent of f.aD script indices. Each row authorizes exits for one incoming lane.
++final class Guide {
++ static boolean applies(c p){
++  return Ways.ready&&Town.active()&&p!=null&&f.du<0&&f.cb==0&&p!=f.bI&&p!=Town.owner&&p!=Town.target&&p!=f.bU&&p!=f.bV&&p!=f.bW&&p!=f.dW&&Street.ambient(p)&&p.N==null;
++ }
++ static int edge(int prev,int block,int index,int heading,c p){
++  if(prev<0||!Ways.ready||Ways.edges.length==0)return prev;
++  int key=block*256+index;
++  for(int n=0;n<Ways.edges.length;n+=4)if(Ways.edges[n]==key&&Ways.edges[n+1]==heading&&Ways.edges[n+2]==prev&&applies(p))return Ways.edges[n+3];
++  return prev;
++ }
++ static int mask(int key,int heading){
++  short[] a=Ways.turns;
++  int i=0,j=a.length/3-1;
++  while(i<=j){
++   int m=(i+j)>>1,k=a[m*3];
++   if(k==key&&heading==a[m*3+1])return a[m*3+2];
++   if(k<key||k==key&&a[m*3+1]<heading)i=m+1;else j=m-1;
++  }
++  return 15;
++ }
++ static int options(c p,int heading){
++  if(!applies(p)||!Street.routed(p))return 15;
++  return mask(p.i[5]*256+p.i[4],heading);
++ }
++ static int select(c p,int r){
++  int d=Town.dir(p),m=options(p,d);
++  if(m==15||r>=0&&(m&(1<<r))!=0)return r;
++  if((m&(1<<d))!=0)return d;
++  return (m&(1<<((d+3)&3)))!=0?(d+3)&3:(d+1)&3;
++ }
++}
+--- /dev/null
++++ src/Hull.java
+@@ -0,0 +1,30 @@
++// Support function along the engine's 16 normals. Asymmetry matters:
++// the roof projects above the axle, so reversing the delta is not equivalent.
++final class Hull {
++ static byte[] radii;
++ static void load()throws java.io.IOException{
++  if(radii!=null)return;
++  java.io.DataInputStream s=new java.io.DataInputStream(new Hull().getClass().getResourceAsStream("/hulls"));
++  try{
++   byte[] h=new byte[2816];s.readFully(h);radii=h;
++  }finally{s.close();}
++ }
++ static int key(c p,int heading){
++  int m=p.ems==1?10:p.i[14];
++  return ((m<0||m>10?0:m)<<8)+((heading&15)<<4);
++ }
++ static int radius(c p,int d){return radii[key(p,p.i[1])+((d&3)<<2)];}
++ static int depth(c p,int angle,c q,int a,int b){
++  int i=key(p,angle),j=key(q,q.i[1]),best=32767;
++  for(int n=0;n<16;n++){
++   int h=((radii[i+n]+radii[j+(n^8)])<<8)-a*Town.cos[n]-b*Town.cos[(n+4)&15];
++   if(h<best)best=h;
++  }
++  return best;
++ }
++ static boolean closer(c p,int old,c q,int x,int y,int u,int v){
++  if(f.du>=0||f.cb!=0||!Street.ambient(q)||q==f.bI||q==f.bU||q==f.bV||q==f.bW||q==f.dW||q.N!=null)return false;
++  int gap=depth(p,p.i[1],q,u,v);
++  return gap>0&&gap>depth(p,old,q,x,y);
++ }
++}
+--- ref/Lanes.java
++++ src/Lanes.java
+@@ -3,6 +3,7 @@
+  static int[] incoming;
+  static void setup(){
+   if(f.bK<0||f.bK>1||f.aD==null||Town.ground==null||current==f.aD)return;
++  Ways.load();
+   current=f.aD;for(int z=0;z<assignment.length;z++)assignment[z]=0;
+   int[] roads=f.bK==0?new int[]{2362,2652,2362,3420}:new int[]{
+     696,72,1152,72,696,72,696,384,
+@@ -90,12 +91,7 @@
+   int off=f.bK==0?75:87;boolean found=false;
+   for(int i=0;i<Town.junctions.length;i+=2)if(Math.abs(Town.junctions[i]-x)<5&&Math.abs(Town.junctions[i+1]-y)<5)found=true;
+   if(!found)Town.junctions=add(Town.junctions,x,y,-1);
+-  outer:for(int d=0;d<4;d++){
+-   if((mask&(2<<(2*d)))==0)continue;
+-   int u=x+off*(Town.dx[d]+Town.dy[d]),v=y+off*(Town.dy[d]-Town.dx[d]);
+-   for(int i=0;i<Town.signals.length;i+=3)if(Math.abs(Town.signals[i]-u)<8&&Math.abs(Town.signals[i+1]-v)<8&&Town.signals[i+2]==d)continue outer;
+-   if(Town.index(u,v)>=0)Town.signals=add(Town.signals,u,v,d);
+-  }
++
+  }
+ 
+  static int limit;
+@@ -109,7 +105,7 @@
+    if(a< -125)return -1;
+    if(a<=125){
+     int turn=(d&1)==0?(ay>y?1:3):(ax>x?2:0);
+-    if((m&(1<<2*turn))==0||Town.closed(ax,ay,turn,p))return -1;
++    if((Guide.mask(node,along)&(1<<turn))==0||(m&(1<<2*turn))==0||Town.closed(ax,ay,turn,p))return -1;
+     int dest=Town.route(node>>8,node&255,turn,p);
+     if(dest<0)return -1;
+     int[] end=current[dest>>8];int z=(dest&255)*7;
+@@ -164,7 +160,17 @@
+     if(route>=0)score+=160;
+     if(score>=best)continue;
+     int tx=dx==0?u:ax+dx*pos,ty=dy==0?v:ay+dy*pos;
++    // Place a new incoming car in the centre before any spawn tests.
++    if(((current[i][j*7+2]>>(d*2))&3)==3){
++     int offset=(Town.cols==256||dx==0&&Math.abs(ax-4788)<62&&ty>3792)?30:36;
++     if(dx==0&&Math.abs(u-ax-dy*offset)<=14)tx=ax+dy*offset;
++     if(dy==0&&Math.abs(v-ay+dx*offset)<=14)ty=ay-dx*offset;
++    }
+     if((tx-x)*(tx-x)+(ty-y)*(ty-y)>685000)continue;
++    // When the camera has no feeder yet, the closest inbound route
++    // takes priority. Rank additional spawns by remaining lane space.
++    if(!missing)score+=Crowd.cars(p,tx,ty,dx,dy,length);
++    if(score>=best)continue;
+     p.a=tx<<8;p.b=ty<<8;p.i((d^2)<<2);p.e();
+     if(Town.badSpawn(f.d(p),p))continue;
+     boolean clear=true;
+@@ -192,7 +198,7 @@
+   return (mask>>((d^2)*2)&3)==2;
+  }
+  static int error(c p,int x,int y,int d){
+-  int dx=Town.dx[d],dy=Town.dy[d],w=Town.cols==256?5:6;
++  int dx=Town.dx[d],dy=Town.dy[d],w=Town.cols==256||dx==0&&Math.abs(x-4788)<62&&y>3792?5:6;
+   if(!Town.road(x,y))return 0;
+   int i=0,j=0;
+   while(i<w&&Town.road(x+(i+1)*dy*24,y-(i+1)*dx*24))i++;
+@@ -211,17 +217,24 @@
+   for(c q=f.eK[2];q!=null;q=q.o)if(q.j[0]>0&&Town.depthAt(p,q,u,v,9))return false;
+   for(c q=f.eK[3];q!=null;q=q.o)if(q!=p&&Town.near(q,u,v,114)){
+    int a=(q.a>>8)-u,b=(q.b>>8)-v,n=Town.overlap(p,q,a,b);
++   if(Hull.closer(p,p.i[1],q,a+u-x,b+v-y,a,b))return false;
+    if(n>-1536&&n>Town.overlap(p,q,a+u-x,b+v-y))return false;
+   }
+   return true;
+  }
+  static void center(c p,int x,int y,int d,int step){
+-  if(highway(p,d))return;
+   if(!Town.managed(p)||f.cb!=0||!Street.ambient(p)||p==f.bU||p==f.bV||p==f.bW||p==f.dW||p.N!=null){Town.center(p,x,y,d,step);return;}
+   if(step<=0||p.i[1]!=d*4||p.i[1]!=p.i[15]||p==Town.owner)return;
+   int err=error(p,x,y,d);
++  if(highway(p,d)){
++   if((d&1)==0)return;
++   int center=Town.cols==256?(d==1?3600:3288):(d==1?336:144);
++   if(Math.abs(x-center)>(Town.cols==256?96:72))return;
++   int want=Town.cols==256?center+(x<center-32?-64:x>center+32?64:0):center+(x<center?-36:36);
++   err=(x-want)*Town.dy[d];
++  }
+   if(err==0||Math.abs(err)>96)return;
+-  int cap=Math.min(3,1+step/3);
++  int cap=Math.min(4,1+step/2);
+   int shift=Math.min(cap,Math.max(-cap,err)),u=x-Town.dy[d]*shift,v=y+Town.dx[d]*shift;
+   if(fits(p,x,y,u,v)){
+    p.a+=(u-x)<<8;p.b+=(v-y)<<8;
+@@ -260,7 +273,15 @@
+     if(a*Town.dx[d]+b*Town.dy[d]>0&&Math.abs(a*Town.dy[d]-b*Town.dx[d])<53)return false;
+    }
+   }
++  int allowed=Guide.options(p,d);
+   if(!Town.plan(p,x,y,d))return false;
++  // The last fallback in Town.plan is a U turn. An interrupted Town.follow
++  // would then restore the old heading on the wrong side of the road.
++  // Town.reverse uses an independent, short backing path and is unaffected.
++  if(Town.exit==(d^2)||allowed!=15&&(allowed&(1<<Town.exit))==0){Town.owner=null;return false;}
++  // A local detour may not carry an unregistered car past a stop
++  // line. Return control to the lane driver before the braking point.
++  if(!Right.detour(p,d,x,y)){Town.owner=null;return false;}
+   // Do not reserve a bypass that finishes in a line of oncoming traffic,
+   // or crosses the path of a pedestrian already committed to the zebra.
+   for(int n=0;n<Town.length;n+=2){
+@@ -290,6 +311,7 @@
+   for(c q=f.eK[3];q!=null;q=q.o){
+    if(q==p||!Town.near(q,x,y,126))continue;
+    int ax=(q.a>>8)-x,ay=(q.b>>8)-y,bx=ax+x-u,by=ay+y-v;
++   if(Hull.closer(p,old,q,ax,ay,bx,by))return false;
+    int gap=Town.overlap(p,q,bx,by);
+    int was=Math.min(Town.penetration(old,q.i[1],ax,ay),Town.penetration(q.i[1],old,ax,ay));
+    if(gap>0||(gap>-1536&&gap>was)||(gap>=was&&gap>=-256&&bx*bx+by*by<=ax*ax+ay*ay))return false;
+@@ -329,10 +351,15 @@
+   int old=p.i[1],want=p.i[15]&15,delta=((want-old+8)&15)-8;
+   // Two perpendicular cars waiting just before a left turn: an admitted
+   // car can use the last few pixels of its own lane, without turning early.
+-  if(p.blockedAt==2&&Math.abs(delta)==4&&p.permit!=0&&p.L!=-1&&p.delay>=68&&(Town.land(x,y)&16)!=0){
++  // A junction is not necessarily marked with ground bit 16 (notably
++  // the eastern asphalt patch in the T at 4224,3768). Require a real
++  // admission for that box and keep every vehicle and pedestrian test.
++  int grant=Right.id(p,false);
++  if((p.blockedAt==2||p.blockedAt==0)&&Math.abs(delta)==4&&Right.entered(p)!=0&&p.L!=-1&&p.delay>=68&&
++     ((Town.land(x,y)&28)!=0||grant>=0&&Right.physical(Right.A[Right.ref[grant]],p))){
+    int ax=Town.dx[d],ay=Town.dy[d],left=((p.L>>8)-x)*ax+((p.M>>8)-y)*ay;
+    if(left<=0&&left>=-6&&!Town.gate(p,x,y,d))p.L=p.M=-1;
+-   if(left>0&&left<=26&&!Town.gate(p,x,y,d)){
++   if(left>0&&left<=42&&!Town.gate(p,x,y,d)){
+     int u=x+ax*Math.min(2,left),v=y+ay*Math.min(2,left);
+     if(clearStep(p,x,y,u,v,old)){p.a=p.homeX=u<<8;p.b=p.homeY=v<<8;p.f(0);return;}
+    }
+@@ -418,11 +445,14 @@
+  // The indicator on a stopped car behind its own red light is not a
+  // reservation for a turn. Keep testing its actual body and current lane.
+  static int announced(int direction,c q){
+-  return f.du<0&&f.cb==0&&q.h==0&&q.permit==0&&q.blockedAt==1&&Town.managed(q)?q.i[1]:direction;
++  return f.du<0&&f.cb==0&&q.h==0&&Right.entered(q)==0&&q.blockedAt==1&&Town.managed(q)?q.i[1]:direction;
+  }
+  static void drive(c p){
+   if(!Town.managed(p)||f.cb!=0||p==Town.target||!Street.routed(p)||!Street.ambient(p)||p==f.bU||p==f.bV||p==f.bW||p==f.dW||p.N!=null){Town.drive(p);return;}
+   int ox=p.a,oy=p.b,x=ox>>8,y=oy>>8,old=p.i[1],d=Town.dir(p),wasWaiting=p.delay;
++  if(Right.gate(p,x,y,d)){
++   p.blockedAt=1;p.f(0);p.delay=Math.min(9,p.delay+1);return;
++  }
+   if(p.permit>0&&p.permit<Town.junctions.length&&old==d*4&&old==p.i[15]){
+    int dist=(x-Town.junctions[p.permit-1])*Town.dx[d]+(y-Town.junctions[p.permit])*Town.dy[d];
+    if(dist>92)p.permit=0;
+@@ -457,6 +487,7 @@
+   for(c q=f.eK[3];q!=null;q=q.o){
+    if(q==p||q==f.bI||!Town.near(q,nx,ny,105))continue;
+    int u=(q.a>>8)-nx,v=(q.b>>8)-ny,n=Town.overlap(p,q,u,v);
++   if(Hull.closer(p,old,q,u+nx-x,v+ny-y,u,v)){stop=true;break;}
+    // Do not close the gap on an oncoming car that is still straightening
+    // from a turn. Allow a lateral step away, and allow it to clear behind.
+    if(f.du<0&&old==d*4&&p.i[1]==old&&p.i[15]==old&&q.i[1]==(old^8)&&Town.managed(q)&&p!=Town.owner){
+@@ -482,7 +513,7 @@
+  static boolean reject(boolean bad,c p){
+   if(bad||!Street.free()||p==null)return bad;
+   int x=p.a>>8,y=p.b>>8;
+-  for(c q=f.eK[3];q!=null;q=q.o)if(q!=p&&Town.near(q,x,y,100)&&Town.overlap(p,q,(q.a>>8)-x,(q.b>>8)-y)>-512)return true;
++  for(c q=f.eK[3];q!=null;q=q.o)if(q!=p&&Town.near(q,x,y,100)&&(Town.overlap(p,q,(q.a>>8)-x,(q.b>>8)-y)>-512||Hull.depth(p,p.i[1],q,(q.a>>8)-x,(q.b>>8)-y)>-512))return true;
+   return false;
+  }
+  static int retain(int distance,c p){
+@@ -501,7 +532,9 @@
+   int i=Town.dir(p);
+   return ((f.bI.a-p.a)>>8)*Town.dx[i]+((f.bI.b-p.b)>>8)*Town.dy[i]>0?360000:distance;
+  }
+- static int choose(int wanted,c p){
++ static int choose(int wanted,c p){return Right.choose(preferred(wanted,p),p);}
++ static int preferred(int wanted,c p){return Guide.select(p,prior(wanted,p));}
++ static int prior(int wanted,c p){
+   int result=Town.choose(wanted,p);
+   if(!Town.managed(p)||f.du>=0||f.cb!=0||!Street.routed(p))return result;
+   int i=Town.dir(p);
+--- /dev/null
++++ src/Right.java
+@@ -0,0 +1,585 @@
++// All distances in world pixels, timers count calls to c.y (100 simulated ms).
++// Metadata immutable for one city. Only occupied slots and active clocks are ticked.
++final class Right {
++ static short[] joint,Z,A,W,head,links,walks,wnext,arms,anext,shared,pedBin,pedNext;
++ static int[] dx,dy;
++ static int tick,live,used;
++ static int[] order,age,phase,last,ask,locked;
++ static boolean[] awake;
++ static final int CAP=64;
++ static c[] actor=new c[CAP];
++ static int[] serial=new int[CAP],ref=new int[CAP],since=new int[CAP],seen=new int[CAP],
++        chosen=new int[CAP],node=new int[CAP],status=new int[CAP];
++ // status: 0 waiting vehicle, 1 crossing vehicle, 2 asking pedestrian, 3 walking
++ static int bin(int x,int y){return (x>>8)+32*(y>>8);}
++ static int master(int z){return Z[z*7+6];}
++ static boolean reg(int z){return (Z[z*7+4]&1)!=0;}
++ static boolean single(int z){return (Z[z*7+4]&2)!=0;}
++ static void init(){
++  Z=Ways.zone;A=Ways.entry;W=Ways.walk;dx=Town.dx;dy=Town.dy;
++  int n=Z.length/7;
++  head=new short[1024];links=new short[A.length/7];walks=new short[n];wnext=new short[W.length/6];arms=new short[n];anext=new short[A.length/7];
++  for(int a=0;a<A.length;a+=7){
++   int g=A[a],b=bin(A[a+2],A[a+3]);links[a/7]=head[b];head[b]=(short)(a+1);
++   anext[a/7]=arms[g];arms[g]=(short)(a+1);
++  }
++  pedBin=new short[1024];pedNext=new short[W.length/6];
++  for(int w=0;w<W.length;w+=6){
++   int b=bin((W[w+2]+W[w+4])/2,(W[w+3]+W[w+5])/2);
++   pedNext[w/6]=pedBin[b];pedBin[b]=(short)(w+1);wnext[w/6]=walks[W[w]];walks[W[w]]=(short)(w+1);}
++  // Non-owning side of the same refuge. Do not copy the pedestrian
++  // corridor or create a second reservation for its opposite end.
++  shared=new short[n];
++  for(int z=0;z<n;z++)if((Z[z*7+4]&4)!=0)
++   for(int w=0;w<W.length;w+=6)if(W[w]!=z&&W[w+1]==0&&master(W[w])==master(z)&&
++       (W[w+2]==Z[z*7]+Z[z*7+2]||W[w+4]==Z[z*7]-Z[z*7+2]))shared[z]=(short)(w+1);
++  // Two T junctions touching along a whole boundary form one box.
++  // Never synthesize a stop in the middle of that box.
++  joint=new short[n];
++  for(int z=0;z<n;z++)for(int d=0;d<4;d++){
++   int u=(z*4+d)*3,v=Ways.span[u+1];
++   if(v<0||reg(z)||reg(v)||single(z)||single(v)||arms[z]==0||arms[v]==0||
++      Ways.span[u+2]!=0||Ways.span[(v*4+(d^2))*3+1]!=z||Ways.span[(v*4+(d^2))*3+2]!=0)continue;
++   joint[z]=(short)(v+1);
++  }
++  order=new int[n];age=new int[n];phase=new int[n];last=new int[n];ask=new int[n];locked=new int[n];awake=new boolean[n];reset();
++ }
++ static void reset(){
++  while(used>0)actor[--used]=null;
++  tick=0;while(live>0)awake[order[--live]]=false;
++ }
++ static int wake(int z){
++  int g=master(z);
++  if(!awake[g]){
++   awake[g]=true;order[live++]=g;age[g]=Math.max(0,c.I/100);phase[g]=c.H?0:1;
++   if(single(g)&&arms[g]!=0)phase[g]=A[arms[g]]&1;
++   last[g]=phase[g];ask[g]=-5;locked[g]=0;
++  }
++  locked[g]=tick;return g;
++ }
++ static boolean green(int z,int d){
++  if(!reg(z))return true;
++  int g=master(z);
++  return awake[g]?phase[g]==(d&1):single(g)||c.H==((d&1)==0);
++ }
++ static boolean motor(c p){
++  return Town.managed(p)&&Street.ambient(p)&&Street.routed(p)&&p!=Town.target&&p!=f.bU&&p!=f.bV&&p!=f.bW&&p!=f.dW&&p.N==null;
++ }
++ static boolean present(c p,int t){
++  for(c q=f.eK[t];q!=null;q=q.o)if(q==p)return true;
++  return false;
++ }
++ static int size(c p,int d){
++  int i=p.i[14];
++  return i>=0&&i<10?Ways.front[i*4+d]:45;
++ }
++ static int width(c p,int d){
++  int a=p.i[1]&15;
++  if((a&3)!=0)return 45;
++  return ((a>>2)^d)%2==0?size(p,d):21;
++ }
++ static int body(c p,int d){return size(p,d)+size(p,d^2);}
++ static int speed(c p){return (Math.max(Math.abs(p.c),Math.abs(p.d))*150+65535)>>16;}
++ static int brake(c p){
++  int v=speed(p);return v+((v*((Math.abs(p.h)+699)/700)+1)>>1)+2;
++ }
++ static int id(c p,boolean foot){
++  for(int i=0;i<used;i++)if(actor[i]==p&&serial[i]==p.routeId&&foot==(status[i]>=2))return i;
++  return -1;
++ }
++ static int slot(c p,int r,int kind){
++  int i=id(p,kind>=2);
++  if(i<0){if(used==CAP)return -1;i=used++;actor[i]=p;serial[i]=p.routeId;ref[i]=-1;}
++  if(ref[i]!=r){
++   ref[i]=r;status[i]=kind;since[i]=tick;chosen[i]=-1;node[i]=-1;
++  }
++  seen[i]=tick;return i;
++ }
++ static void drop(int i){
++  int j=--used;actor[i]=actor[j];actor[j]=null;ref[i]=ref[j];serial[i]=serial[j];status[i]=status[j];
++  seen[i]=seen[j];since[i]=since[j];chosen[i]=chosen[j];node[i]=node[j];
++ }
++ static boolean inside(int w,int x,int y,int rx,int ry){
++  return x+rx>=W[w+2]&&x-rx<W[w+4]&&y+ry>=W[w+3]&&y-ry<W[w+5];
++ }
++ static int walk(int x,int y,int d){
++  int u=x+dx[d]*24,v=y+dy[d]*24,b=bin(u,v);
++  for(int yy=b-32;yy<=b+32;yy+=32)for(int j=yy-1;j<=yy+1;j++)if(j>=0&&j<head.length)
++   for(int w=pedBin[j]-1;w>=0;w=pedNext[w/6]-1)
++    if(W[w+1]!=(d&1)&&inside(w,u,v,0,0))return w;
++  return -1;
++ }
++ static int distance(int a,int x,int y){int d=A[a+1];return (A[a+2]-x)*dx[d]+(A[a+3]-y)*dy[d];}
++ static int side(int a,int x,int y){int d=A[a+1];return (y-A[a+3])*dx[d]-(x-A[a+2])*dy[d];}
++ static int near(int x,int y,int d){
++  int b=bin(x,y),best=151,r=-1;
++  for(int yy=b-32;yy<=b+32;yy+=32)for(int j=yy-1;j<=yy+1;j++)if(j>=0&&j<head.length)
++   for(int a=head[j]-1;a>=0;a=links[a/7]-1)if(A[a+1]==d){
++    int s=distance(a,x,y);
++    if(s>=0&&s<best&&Math.abs(side(a,x,y))<(A[a+6]==0?A[a+4]:A[a+4]/2+9)){r=a;best=s;}
++   }
++  return r;
++ }
++ static boolean parallel(int w,c p,int x,int y,int r){
++  if((p.i[1]&3)!=0||p.i[15]!=p.i[1]||((p.i[1]>>2)&1)==W[w+1])return false;
++  int d=p.i[1]>>2;
++  if(r<0||status[r]!=1||chosen[r]!=d||W[w]==A[ref[r]]||(Z[W[w]*7+4]&4)!=0||(Z[A[ref[r]]*7+4]&4)!=0)return false;
++  int[] dest=f.aD[p.i[5]];int at=p.i[4]*7;
++  if((dest[at]-x)*dx[d]+(dest[at+1]-y)*dy[d]<156)return false;
++  // A carriageway parallel to the walk. Its 21px half-width plus
++  // steering and safety clearance never reaches the stripe here.
++  return !inside(w,x,y,d%2==0?49:29,d%2==0?29:49);
++ }
++ static boolean occupied(int w,c p){
++  int x=p.a>>8,y=p.b>>8;
++  if(inside(w,x,y,width(p,0)-1,width(p,1)-1))return true;
++  if(!Town.near(p,(W[w+2]+W[w+4])/2,(W[w+3]+W[w+5])/2,224))return false;
++  int r=id(p,false);
++  // A queued car with the front behind its hold point does not own the crossing.
++  if(r>=0&&status[r]==0&&distance(ref[r],x,y)>=size(p,A[ref[r]+1])&&p.h==0&&
++     !inside(w,x,y,(p.i[1]&4)==0?42:21,(p.i[1]&4)==0?21:42))return false;
++  if(inside(w,x,y,49,49))return true;
++  if(r<0&&motor(p)&&((p.i[1]&3)!=0||p.i[1]!=p.i[15])&&inside(w,x,y,78,78))return true;
++  if(motor(p)){
++   int z=W[w],xx=Z[z*7],yy=Z[z*7+1];
++   if(r<0||status[r]!=0){
++    int to=Town.dir(p);
++    int uw=(W[w+2]+W[w+4])/2,vw=(W[w+3]+W[w+5])/2;
++    int reach=(uw-x)*dx[to]+(vw-y)*dy[to];
++    if(Math.abs(x-xx)<Z[z*7+2]+55&&Math.abs(y-yy)<Z[z*7+3]+55){
++     if((Z[z*7+4]&4)!=0&&reach>=-57)return true;
++     if(r<0&&reach>=-30&&Town.near(p,uw,vw,153))return true;
++    }
++    if(reach>0&&reach<142&&(to&1)==W[w+1]&&inside(w,x+dx[to]*reach,y+dy[to]*reach,20,20)
++       &&(r<0&&near(x,y,to)<0||r>=0&&status[r]==1&&A[ref[r]]!=z))return true;
++    if((p.i[1]&3)!=0&&Town.near(p,uw,vw,138))return true;
++   }
++
++   int face=Town.dir(p),dir=p.i[15]<0?face:p.i[15]>>2;
++   int h=((W[w+2]+W[w+4])/2-x)*dx[dir]+((W[w+3]+W[w+5])/2-y)*dy[dir];
++   int along=((W[w+2]+W[w+4])/2-x)*dx[face]+((W[w+3]+W[w+5])/2-y)*dy[face];
++   if(r>=0&&status[r]==1&&(conflicts(w,r)||second(r)==z))return true;
++   if((r<0||status[r]!=0)&&(dir&1)==W[w+1]&&h>0&&h<122&&along>=-28&&
++      (p.i[1]!=p.i[15]||h<80)&&inside(w,x+dx[dir]*h,y+dy[dir]*h,42,42))return true;
++   if(r<0&&single(W[w])&&(face&1)!=W[w+1]&&along>0&&along<166&&inside(w,x+dx[face]*along,y+dy[face]*along,110,110)){
++    int[] row=f.aD[p.i[5]];int off=p.i[4]*7;
++    int a=row[off]-(W[w+2]+W[w+4])/2,b=row[off+1]-(W[w+3]+W[w+5])/2;
++    if(Math.abs(a)+Math.abs(b)<=144)return true;
++   }
++  }
++  if(p.h==0)return false;
++  int d=Town.dir(p)^(p.h<0?2:0),b=brake(p);
++  return inside(w,x+dx[d]*b,y+dy[d]*b,width(p,0),width(p,1));
++ }
++ static boolean danger(int w){
++  for(c v=f.eK[3];v!=null;v=v.o)if(occupied(w,v))return true;
++  return f.bI.i[0]==3&&occupied(w,f.bI);
++ }
++ static boolean feet(int w){
++  for(c p=f.eK[2];p!=null;p=p.o)if(p.j[0]>0&&(p.e&1024)==0&&inside(w,p.a>>8,p.b>>8,0,0))return true;
++  return false; // The playable character is guarded by Town.blocked, depth and Lanes.crossConflict.
++ }
++ static boolean holds(int i){return actor[i].routeId==serial[i]&&actor[i].j[0]>0;}
++ static boolean crossing(int g,boolean cars){
++  for(int i=0;i<used;i++)if(status[i]==(cars?1:3)&&holds(i)&&master(cars?A[ref[i]]:W[ref[i]])==g)return true;
++  return false;
++ }
++ // Measure only the short, one-tile-wide dead-end refuges. A through
++ // sidewalk, a corner or a branch is not capacity limited here.
++ static boolean full(int w,int d,int u,int v){
++  int end=Town.index(u,v),r=(d+1)&3;
++  if(end<0||Town.ground[end]!=1)return false;
++  int lo=0,hi=0;
++  for(int j=0;j<2;j++){
++   int h=j==0?r:(r^2),pos=end;
++   for(;;){
++    for(int k=d&1;k<4;k+=2){
++     int q=pos+Town.stride[k];
++     if(Street.linked(pos,q)&&Town.ground[q]==1)return false;
++    }
++    int to=pos+Town.stride[h];
++    if(!Street.linked(pos,to)||Town.ground[to]!=1)break;
++    if(j==0)hi++;else lo--;
++    if(hi-lo>=9)return false;
++    pos=to;
++   }
++  }
++  int free=Math.max(1,(hi-lo+1)/2);
++  for(c q=f.eK[2];q!=null;q=q.o)if(q.j[0]>0){
++   int a=(q.a>>8)-u,b=(q.b>>8)-v,m=a*dx[r]+b*dy[r];
++   if(Math.abs(a*dx[d]+b*dy[d])<=12&&m>=lo*24-12&&m<=hi*24+12||
++      Town.dir(q)==d&&inside(w,u+a,v+b,0,0)){
++    if(--free<=0)return true;
++   }
++  }
++  return false;
++ }
++ static boolean clear(int x,int y,int d,c p){
++  if(!Ways.ready||!Street.idle(p))return Town.clear(x,y,d);
++  int w=walk(x,y,d);if(w<0)return false;
++  // Check storage at the far end of this exact row of the crossing.
++  // Never leave an inbound request at a blocked landing: vacate the
++  // near kerb so that traffic in the other direction can still leave.
++  if(f.bI!=null){
++   int u=d==0?W[w+4]+12:d==2?W[w+2]-12:x;
++   int v=d==3?W[w+5]+12:d==1?W[w+3]-12:y;
++   if(full(w,d,u,v)){
++    int old=id(p,true);if(old>=0)drop(old);
++    p.stuckX=p.dest;p.dest=Town.index(x,y);p.i((d^2)*4);return false;
++   }
++   if(f.bI.i[0]==4&&Town.near(f.bI,u,v,46)){
++    int end=Town.index(u,v);boolean clear=false;
++    if(end>=0&&!Town.near(f.bI,u,v,18))for(int r=0;r<4;r++){
++     int to=end+Town.stride[r];
++     if(Street.linked(end,to)&&Town.ground[to]==1&&!Town.near(f.bI,u+24*dx[r],v+24*dy[r],19)){clear=true;break;}
++    }
++    if(!clear){
++     int old=id(p,true);if(old>=0)drop(old);
++     p.stuckX=p.dest;p.dest=Town.index(x,y);p.i((d^2)*4);return false;
++    }
++   }
++  }
++  int z=W[w],g=wake(z),i=slot(p,w,2);if(i<0)return false;
++  if(status[i]==3){
++   if(tick-since[i]<=5)return true;
++   status[i]=2;since[i]=tick;
++  }
++  ask[g]=tick;
++  // Do not feed a stopped queue on a crossing or obstruct a shared corner.
++  for(int j=0;j<used;j++)if(j!=i&&status[j]==3&&holds(j)){
++   c q=actor[j];
++   if(ref[j]==w&&Town.dir(q)==d&&Town.near(q,x,y,53))return false;
++   if(p.delay>=3&&Town.near(q,x,y,29)&&(Town.dir(q)==(d^2)||!inside(ref[j],x+dx[d]*24,y+dy[d]*24,0,0))){
++    p.stuckX=p.dest;p.dest=Town.index(x,y);p.i((d^2)*4);drop(i);return false;
++   }
++  }
++  // For the first part of a parallel green the crossing owns ALL turns onto
++  // its road. Once admissions close, existing walkers still own those turns.
++  if(reg(z)&&!(phase[g]==3&&age[g]<15||!single(z)&&phase[g]==(d&1)&&age[g]<17))return false;
++  for(int j=0;j<used;j++)if(status[j]==1&&holds(j)&&conflicts(w,j))return false;
++  if(danger(w))return false;
++  if(!reg(z))for(int j=0;j<used;j++)if(status[j]==0&&conflicts(w,j)&&tick-since[j]>=30&&chosen[j]>=0&&holds(j)&&room(actor[j],z,chosen[j])&&since[j]<=since[i])return false;
++  status[i]=3;since[i]=tick;return true;
++ }
++ static boolean conflicts(int w,int i){
++  int a=ref[i],z=A[a],d=A[a+1];
++  if(W[w]!=z)return shared[z]==w+1;
++  if((Z[z*7+4]&4)!=0)return true;
++  if(single(z))return true;
++  int u=(W[w+2]+W[w+4])/2-Z[z*7],v=(W[w+3]+W[w+5])/2-Z[z*7+1];
++  int dir=W[w+1]==0?(u>=0?0:2):(v>=0?3:1);
++  return dir==(d^2)||dir==chosen[i];
++ }
++ static boolean yieldToFeet(int z){return yieldToFeet(z,-1,false);}
++ static boolean yieldToFeet(int z,int car,boolean priority){
++  for(int w=walks[z]-1;w>=0;w=wnext[w/6]-1)if(car<0||conflicts(w,car)){
++   int g=master(z);
++   if(feet(w)||reg(z)&&!single(z)&&phase[g]<2&&phase[g]!=W[w+1]&&age[g]<17&&ask[g]>=tick-1)return true;
++  }
++  if(shared[z]!=0&&feet(shared[z]-1))return true;
++  for(int i=0;i<used;i++)if(status[i]>=2&&(W[ref[i]]==z||shared[z]==ref[i]+1)&&(car<0||conflicts(ref[i],car))&&holds(i)&&(status[i]==3||!reg(z)&&seen[i]>=tick-1&&(!priority||since[i]<since[car]&&!danger(ref[i]))))return true;
++  return false;
++ }
++ static boolean passed(int i){
++  int mate=joint[A[ref[i]]]-1;
++  if(mate>=0&&physical(mate,actor[i]))return false;
++  if(!left(i))return false;
++  int z=second(i),d=chosen[i];c p=actor[i];
++  if(z<0||!physical(z,p))return true;
++  int a=arms[z]-1;
++  while(a>=0&&A[a+1]!=d)a=anext[a/7]-1;
++  if(a<0||distance(a,p.a>>8,p.b>>8)>=size(p,d)+7)return true;
++  // Transfer ownership only when the tail clears the first node.
++  ref[i]=a;chosen[i]=p.i[15]<0?d:p.i[15]>>2;
++  node[i]=-1;seen[i]=tick;wake(z);
++  return false;
++ }
++ static boolean left(int i){
++  c p=actor[i];int a=ref[i],z=A[a],d=chosen[i],x=p.a>>8,y=p.b>>8;
++  if(d<0)return true;
++  int u=x-Z[z*7],v=y-Z[z*7+1],e=u*dx[d]+v*dy[d];
++  // Projection beyond ANY exit includes the complete trailing body.
++  // i[15] can already point at the next turn on very short blocks.
++  int incoming=A[a+1];
++  if(distance(a,x,y)<0){
++   for(int t=0;t<4;t++)if(t!=(incoming^2)&&u*dx[t]+v*dy[t]>=Ways.span[(z*4+t)*3]+width(p,t^2)+2)return true;
++  }
++  if(tick-since[i]>4&&p.h==0&&!physical(z,p)&&distance(a,x,y)>=size(p,A[a+1]))return true;
++  if(node[i]!=p.i[5]*256+p.i[4]&&p.i[15]>=0&&second(i)<0){
++   d=p.i[15]>>2;chosen[i]=d;e=u*dx[d]+v*dy[d];
++  }
++  return e>=Ways.span[(z*4+d)*3]+size(p,d^2)+2&&!physical(z,p);
++ }
++ static boolean physical(int z,c p){
++  int x=p.a>>8,y=p.b>>8;
++  if(Math.abs(x-Z[z*7])<Z[z*7+2]+width(p,0)&&Math.abs(y-Z[z*7+1])<Z[z*7+3]+width(p,1))return true;
++  if(shared[z]!=0&&inside(shared[z]-1,x,y,width(p,0)-1,width(p,1)-1))return true;
++  for(int w=walks[z]-1;w>=0;w=wnext[w/6]-1)if(inside(w,x,y,width(p,0)-1,width(p,1)-1))return true;
++  return false;
++ }
++ static boolean room(c p,int z,int d){
++  int x=Z[z*7],y=Z[z*7+1],radius=Z[z*7+2+(d&1)],offset=Town.cols==256?30:36;
++  if((Z[z*7+4]&4)!=0&&(d&1)!=0)offset=Town.dir(p)==d?((p.b>>8)-y)*dx[d]-((p.a>>8)-x)*dy[d]:0;
++  int s=(z*4+d)*3,edge=Ways.span[s],next=Ways.span[s+1],len=Ways.span[s+2];
++  int need=body(p,d)+9,capacity=len<2*need?need:2*need;
++  // No storage between the two stop lines. Check the downstream arm
++  // before admitting a through car, including a split carriageway.
++  if(next>=0&&len<need&&arms[next]!=0){
++   // Only the downstream cross actually intersecting this direction
++   // may hold the short link. A waiting pedestrian on a different arm
++   // cannot block a west/east arterial.
++   if(!green(next,d)&&master(next)!=master(z))return false;
++   for(int w=walks[next]-1;w>=0;w=wnext[w/6]-1)if(W[w+1]==(d&1)&&feet(w))return false;
++   // Do not claim a block already traversed from another entry.
++   if(onward(z,d,p)>=0){
++    for(int i=0;i<used;i++)if(holds(i)&&actor[i]!=p){
++     if(status[i]==1&&(A[ref[i]]==next||second(i)==next)&&!otherLane(i,z,next,d,p))return false;
++     if(status[i]==3&&W[ref[i]]==next&&W[ref[i]+1]==(d&1))return false;
++    }
++   }
++   int gate=arms[next]-1;while(gate>=0&&A[gate+1]!=d)gate=anext[gate/7]-1;
++   if(gate>=0){
++    for(int i=0;i<used;i++)if(holds(i)&&actor[i]!=p&&status[i]==1&&A[ref[i]]==next&&chosen[i]==d&&actor[i].h==0)return false;
++   }
++  }
++  for(c v=f.eK[3];v!=null;v=v.o)if(v!=p){
++   int u=((v.a>>8)-x)*dx[d]+((v.b>>8)-y)*dy[d];
++   if(u<=radius||u>edge+capacity+60)continue;
++   int t=((v.b>>8)-y)*dx[d]-((v.a>>8)-x)*dy[d]-offset;
++   if(Math.abs(t)>=42)continue;
++   int gap=u-edge-width(v,d^2);
++   if(gap<need||gap<capacity&&Math.abs(v.h)<=500)return false;
++  }
++  for(int i=0;i<used;i++)if(actor[i]!=p&&status[i]==1&&A[ref[i]]==z&&chosen[i]==d&&holds(i)){
++   if(A[ref[i]+1]!=d||Town.dir(p)!=d||!Lanes.highway(p,d)||Math.abs(side(ref[i],p.a>>8,p.b>>8)-side(ref[i],actor[i].a>>8,actor[i].b>>8))<47)return false;
++  }
++  return true;
++ }
++ static boolean legal(c p,int d){
++  int[] r=f.aD[p.i[5]];int o=p.i[4]*7;
++  return (Guide.options(p,Town.dir(p))&(1<<d))!=0&&(r[o+2]&(1<<2*d))!=0&&Town.route(p.i[5],p.i[4],d,p)>=0&&!Town.closed(r[o],r[o+1],d,p);
++ }
++ static int plan(c p,int z,int d,int pref){
++  int[] r=f.aD[p.i[5]];int o=p.i[4]*7;
++  if(single(z)||Math.abs(r[o]-Z[z*7])>103||Math.abs(r[o+1]-Z[z*7+1])>103||f.du>=0||f.cb!=0){
++   int out=p.i[15]>=0&&p.i[15]!=p.i[1]?p.i[15]>>2:d;return room(p,z,out)?out:-1;
++  }
++  if((Z[z*7+4]&4)!=0&&(d&1)!=0&&!legal(p,d)){
++   int side=((p.b>>8)-Z[z*7+1])*dx[d]-((p.a>>8)-Z[z*7])*dy[d];
++   int own=(d+(side>0?3:1))&3;
++   if(Math.abs(side)>21&&legal(p,own)&&room(p,z,own))return own;
++  }
++  if(pref>=0&&pref!=(d^2)&&legal(p,pref)&&room(p,z,pref))return pref;
++  for(int i=0;i<3;i++){int out=(d+(i==0?0:i==1?3:1))&3;if(legal(p,out)&&room(p,z,out))return out;}
++  return -1;
++ }
++ static int choose(int result,c p){
++  int i=id(p,false);
++  if(i<0||node[i]!=p.i[5]*256+p.i[4]||status[i]!=1||chosen[i]<0||!motor(p)||f.du>=0||f.cb!=0||single(A[ref[i]]))return result;
++  int d=chosen[i];return legal(p,d)?d:result;
++ }
++ static boolean clash(int a,int b){
++  int x=A[ref[a]+1],y=A[ref[b]+1],u=chosen[a],v=chosen[b];
++  if(x==y&&x==u&&u==v&&Lanes.highway(actor[a],x)&&Math.abs(side(ref[a],actor[a].a>>8,actor[a].b>>8)-side(ref[b],actor[b].a>>8,actor[b].b>>8))>=48)return false;
++  if(x==y&&u!=v&&A[ref[a]+6]==0&&A[ref[b]+6]==0){
++   int ax=side(ref[a],actor[a].a>>8,actor[a].b>>8),bx=side(ref[b],actor[b].a>>8,actor[b].b>>8);
++   // Ordered exits on parallel lanes, no conflict between left and right.
++   if((ax-bx)*(((u-x+1)&3)-((v-y+1)&3))<=-48)return false;
++  }
++  if(u==v||x==y)return true;
++  if(x==(y^2)&&u!=((x+1)&3)&&v!=((y+1)&3))return false;
++  return u!=((x+3)&3)&&v!=((y+3)&3);
++ }
++ static boolean detour(c p,int d,int x,int y){
++  int i=id(p,false),entry=-1,stop=size(p,d)+9;
++  for(int n=0;n<Town.length;n+=2){
++   int u=Town.pathX[n],v=Town.pathY[n];
++   // A bypass can put the car outside its original arm's lateral band.
++   // Preserve the stop it would pass in its original lane as well.
++   int a=near(dx[d]==0?x:u,dy[d]==0?y:v,d);
++   if(a<0)a=near(u,v,d);
++   if(a<0||distance(a,u,v)>stop+8||distance(a,x,y)<stop-6)continue;
++   if(i>=0&&status[i]==1&&A[ref[i]]==A[a])continue;
++   entry=n;break;
++  }
++  if(entry<0)return true;
++  if(Town.exit!=d||Town.edge!=p.i[5]*256+p.i[4])return false;
++  // Stop only on the correct heading and clear of the obstacle.
++  for(int j=entry-1;j>=8;j--){
++   if(Town.pathD[j]!=d*4)continue;
++   int u=Town.pathX[j],v=Town.pathY[j];
++   if(Math.abs((v-y)*dx[d]-(u-x)*dy[d])>8)continue;
++   if((u-x)*dx[d]+(v-y)*dy[d]<110)return false;
++   Town.length=j+1;return true;
++  }
++  return false;
++ }
++ // A car cannot queue between linked arms when the space is shorter
++ // than one body plus the headway. Share the same owner across that gap.
++ static int onward(int z,int d,c p){
++  if(d<0)return -1;
++  int o=(z*4+d)*3,n=Ways.span[o+1];
++  if(n<0||arms[n]==0||single(n))return -1;
++  if(master(z)==master(n)){
++   // The divided road is already one signal group. Bridge the two
++   // footprints only on a horizontal through path. A turn starting
++   // on a vertical lane has its own entry and the shared walk.
++   if((d&1)!=0||Ways.span[o+2]>=body(p,d)+9)return -1;
++   int slot=id(p,false);
++   return (slot>=0?A[ref[slot]+1]:Town.dir(p))==d?n:-1;
++  }
++  // At a split road or adjoining pair of T junctions, the outgoing
++  // stripe of the first junction can end less than one body length
++  // before the next hold line. Release only after transferring the claim.
++  if(Ways.span[o+2]>=body(p,d)+9)return -1;
++  return n;
++ }
++ static int second(int i){return onward(A[ref[i]],chosen[i],actor[i]);}
++ static boolean otherLane(int i,int z,int end,int d,c p){
++  // Inbound from the right, joining one side of a short two-way street.
++  // Counterflow going straight owns only the opposite side.
++  int a=ref[i],v=A[a+1];
++  if(end<0||joint[z]!=0||A[a]!=end||chosen[i]!=v||v!=(d^2))return false;
++  int u=Town.dir(p);
++  return u==d||((u+3)&3)==d;
++ }
++ static boolean available(int i,int z){
++  int end=second(i);
++  for(int j=0;j<used;j++)if(i!=j&&status[j]==1&&holds(j)){
++   int q=A[ref[j]],n=second(j);
++   if(joint[z]!=0&&(joint[z]==q+1||q==z))return false;
++   // A vehicle already on the narrow connector must clear *before*
++   // the incoming one. It need not acquire its own upstream lock.
++   if(otherLane(j,z,end,chosen[i],actor[i]))continue;
++   if(z==n&&chosen[j]==A[ref[i]+1]){
++    int h=chosen[j],x=actor[i].a>>8,y=actor[i].b>>8;
++    int gap=(x-(actor[j].a>>8))*dx[h]+(y-(actor[j].b>>8))*dy[h];
++    if((x-Z[q*7])*dx[h]+(y-Z[q*7+1])*dy[h]>0&&
++       (joint[z]==0||gap>width(actor[j],h)+width(actor[i],h^2)))continue;
++   }
++   if(z==n||end>=0&&(q==end||n==end))return false;
++  }
++  for(int j=0;j<used;j++)if(i!=j&&status[j]<2&&A[ref[j]]==z&&chosen[j]>=0&&holds(j)&&clash(i,j)){
++   if(status[j]==1)return false;
++   if((!reg(z)||green(z,A[ref[j]+1]))&&tick-since[j]>=30&&!yieldToFeet(z,j,true)&&(since[j]<since[i]||since[j]==since[i]&&serial[j]<serial[i])&&room(actor[j],z,chosen[j]))return false;
++  }
++  return true;
++ }
++ static int entered(c p){
++  int i=id(p,false);
++  return i>=0&&status[i]==1?1:p.permit;
++ }
++ // Geometric last guard for an unannounced turn or the second carriageway.
++ // Do not advance the body into an owned stripe. A departing car may leave.
++ static boolean approachWalk(c p,int x,int y){
++  int vx=(p.c*100>>8)*24/16,vy=(p.d*100>>8)*24/16;
++  int u=(p.a+vx)>>8,v=(p.b+vy)>>8;
++  if(u==x&&v==y)return false;
++  int rx=49,ry=49;
++  for(int i=0;i<used;i++)if(status[i]==3&&holds(i)){
++   int w=ref[i];
++   if(inside(w,u,v,rx,ry)&&!inside(w,x,y,rx,ry)){
++    int r=id(p,false);
++    if(parallel(w,p,u,v,r))continue;
++    if(r>=0&&status[r]==0&&distance(ref[r],x,y)>size(p,A[ref[r]+1])+4&&
++       (A[ref[r]+1]&1)==W[w+1]&&Math.abs(side(ref[r],x,y))<83)continue;
++    return true;
++   }
++  }
++  return false;
++ }
++ static boolean gate(c p,int x,int y,int d){
++  if(!Ways.ready||!motor(p)||p==Town.owner||p.h<0)return false;
++  if(approachWalk(p,x,y))return true;
++  if(p.i[1]!=d*4)return false;
++  int i=id(p,false);
++  if(i>=0&&status[i]==1&&!passed(i)){
++   int old=ref[i];
++   if(A[old+1]==d&&distance(old,x,y)>0)return false;
++   int next=near(x,y,d);
++   if(next<0||A[old]==A[next]||distance(next,x,y)>size(p,d)+brake(p)+10)return false;
++   // For physically joined, undersized streets the two accesses must be
++   // checked together. Do not stop a rear bumper in the upstream zone.
++   if(physical(A[old],p)||second(i)==A[next])return false;
++  }
++  int a=near(x,y,d);if(a<0)return false;
++  int mate=joint[A[a]]-1;
++  if(mate>=0&&Ways.span[(mate*4+d)*3+1]==A[a])return false;
++  int gap=distance(a,x,y)-(reg(A[a])?size(p,d)+7:Math.max(size(p,d)+4,44));
++  if(gap>Math.max(14,brake(p)+3)||gap< -7)return false;
++  int z=A[a],g=wake(z);
++  if(i>=0&&status[i]==1)drop(i);
++  i=slot(p,a,0);if(i<0)return true;
++  if(node[i]<0){node[i]=p.i[5]*256+p.i[4];chosen[i]=single(z)?d:Lanes.preferred(d,p);}
++  int out=plan(p,z,d,chosen[i]);
++  // Only a feasible exit can claim precedence. On a turn that the
++  // native driver has started, the previous straight choice may now be
++  // illegal although its continuation still looks empty.
++  if(out>=0||p.i[15]!=p.i[1])chosen[i]=out;
++  if(out>=0&&out!=d&&tick-since[i]>=30&&p.i[15]==p.i[1]&&!single(z)&&!reg(z)&&legal(p,d)&&room(p,z,d)&&f.du<0&&f.cb==0)chosen[i]=out=d;
++  if(out>=0&&out!=d&&tick-since[i]>=30&&age[g]>=30&&green(z,d)&&f.du<0&&f.cb==0&&!single(z)&&
++     p.i[15]==p.i[1]&&legal(p,d)&&room(p,z,d)&&yieldToFeet(z,i,true)){
++   int[] row=f.aD[p.i[5]];int o=p.i[4]*7;
++   if(Math.abs(row[o]-Z[z*7])<=95&&Math.abs(row[o+1]-Z[z*7+1])<=95)chosen[i]=out=d;
++  }
++  boolean priority=!reg(z)&&tick-since[i]>=30;
++  boolean open=out>=0&&green(z,d)&&!yieldToFeet(z,i,priority)&&available(i,z);
++  if(open){
++   if(gap<=speed(p)+1){status[i]=1;since[i]=tick;}
++   return false;
++  }
++  if(gap>0){
++   if(speed(p)>gap||gap<=brake(p)&&p.h>700)
++    p.f(Math.min(p.h,Math.max(100,Math.min((gap*256/150)*100,p.h-700))));
++   return false;
++  }
++  return true;
++ }
++ static boolean queue(int g){
++  for(int i=0;i<used;i++)if(status[i]==0&&holds(i)){
++   c p=actor[i];int a=ref[i],d=A[a+1],z=A[a];
++   if(master(z)!=g||(d&1)!=phase[g]||chosen[i]<0||!room(p,z,chosen[i]))continue;
++   int n=0;
++   for(c v=f.eK[3];v!=null;v=v.o)if(motor(v)&&v.i[1]==4*d&&v.h>=0&&v.h<=1080&&v.i[15]==v.i[1]){
++    int s=distance(a,v.a>>8,v.b>>8);
++    if(s>=size(v,d)&&s<=324&&Math.abs(side(a,v.a>>8,v.b>>8))<=(A[a+6]==0?A[a+4]:32)&&++n>=3)return true;
++   }
++  }
++  return false;
++ }
++ static void advance(int g){
++  int s=phase[g],t=++age[g];
++  if(s<2){
++   if(t<80||t<160&&queue(g))return;
++   last[g]=s;phase[g]=2;age[g]=0;return;
++  }
++  if(t<2)return;
++  if(s==2){
++   if(crossing(g,true))return;
++   for(int i=0;i<used;i++)if(status[i]==1&&holds(i)){
++    int next=second(i);
++    if(next>=0&&master(next)==g&&physical(next,actor[i]))return;
++   }
++   if(single(g)&&ask[g]>=tick-2){phase[g]=3;age[g]=0;return;}
++  }
++  if(s==3&&t<15)return;
++  if(crossing(g,false))return;
++  for(int w=walks[g]-1;w>=0;w=wnext[w/6]-1)if(feet(w))return;
++  phase[g]=single(g)?last[g]:last[g]^1;age[g]=0;
++ }
++ static void step(){
++  if(!Ways.ready||!Town.active()||f.bv||f.T!=7||f.dH||f.cj||f.cg)return;
++  ++tick;
++  for(int i=used-1;i>=0;i--){
++   c p=actor[i];int s=status[i],a=ref[i];
++   if(!holds(i)||!present(p,s<2?3:2)||
++    (s<2?!motor(p)||p==Town.owner||(s==0?seen[i]<tick-2||node[i]!=p.i[5]*256+p.i[4]:passed(i)):
++    !Street.idle(p)||p.city!=1||(s==2?seen[i]<tick-1:!inside(a,p.a>>8,p.b>>8,0,0)&&tick-seen[i]>4)))drop(i);
++   else locked[master(s<2?A[a]:W[a])]=tick;
++  }
++  for(int i=live-1;i>=0;i--){
++   int g=order[i];if(tick-locked[g]>360){awake[g]=false;order[i]=order[--live];}
++   else if(reg(g))advance(g);
++  }
++ }
++}
+--- ref/Street.java
++++ src/Street.java
+@@ -51,7 +51,7 @@
+   if(other==null&&free()&&f.cb==0&&(p.ems==1||(p.e&32)!=0))phase=(phase+1)%3;
+  }
+  static void reset(){
+-  Justice.reset();car=rider=null;wait=0;phase=0;extra=false;for(int i=0;i<overflow.length;i++)overflow[i]=0;
++  Right.reset();Curb.reset();Justice.reset();car=rider=null;wait=0;phase=0;extra=false;for(int i=0;i<overflow.length;i++)overflow[i]=0;
+  }
+  static boolean available(){
+   return car!=null&&car.routeId==cid&&car.i[0]==5&&car!=f.bI&&car.j[0]>0&&(car.e&32)!=0&&car.i[14]==leg;
+@@ -175,6 +175,7 @@
+   return cop(p)&&((f.cb==1&&(p.N==f.bI||p.N==f.bJ||p.i[6]==6))||(free()&&p.N==f.bI&&!selected(p)));
+  }
+  static void patrol(){
++  Curb.step();
+   if(Town.active()&&f.cb>0&&count(false)>cap()){
+    for(c p=f.eK[2];p!=null;p=p.o)if(alive(p)&&p.i[6]==6&&p.N==f.bI&&!selected(p))rest(p);
+   }
+@@ -206,7 +207,7 @@
+   return Town.free(p)||Town.officer(p)&&p.i[6]==0;
+  }
+  static boolean idle(c p){
+-  return Town.active()&&p!=f.bI&&p.i[0]==8&&p.i[6]==0&&ambient(p)&&p.j[0]>0&&(p.e&0x400)==0&&p!=Town.thief&&p!=rider;
++  return Town.active()&&p!=f.bI&&p.i[0]==8&&p.i[6]==0&&ambient(p)&&p.j[0]>0&&(p.e&0x400)==0&&p!=Town.thief&&p!=rider&&p!=Curb.guest;
+  }
+  // Native graph: 1 = pavement, 6 = east-west zebra, 10 = north-south zebra.
+  static boolean pathCell(int z){
+@@ -228,7 +229,76 @@
+   if(idle(p))for(int i=0;i<4;i++)if((m&(1<<i))!=0&&!linked(at,at+Town.stride[i]))m&=~(1<<i);
+   return m;
+  }
++ // At a two-way landing two pedestrians may be on opposite sides
++ // of the same tile centre. The one leaving the crossing must be able
++ // to step into the next sidewalk cell without first walking backwards.
++ static void resumeWalk(c p,int x,int y,int at){
++  int type=Town.ground[at],d=Town.dir(p);
++  if((type&12)==0||p.dest!=at||x%24!=12||y%24!=12)return;
++  // An actor returning from flight can be facing across the footpath.
++  // Town.next on a stripe considers only links matching its heading.
++  boolean wrong=(Town.net[at]&(1<<d))==0;
++  if(!wrong&&(p.delay<20||p.delay%20!=0))return;
++  int best=-1,min=50;
++  for(int r=(type==6?0:1);r<4;r+=2){
++   if(!wrong&&r==d)continue;
++   int t=at,dist=0;
++   while(dist<14){
++    int u=t+Town.stride[r];
++    if(!linked(t,u)||Town.occupied(t%Town.cols*24+12,t/Town.cols*24+12,u%Town.cols*24+12,u/Town.cols*24+12))break;
++    t=u;dist++;
++    if(Town.ground[t]==1){if(dist<min){min=dist;best=r;}break;}
++   }
++  }
++  if(best>=0){p.i(best*4);p.dest=at+Town.stride[best];p.delay=0;}
++ }
++ // Two perpendicular approaches to the same pavement tile can compete
++ // with each other even when the remaining step moves them farther apart.
++ // Align to its centre one axis at a time, never moving onto a new tile.
++ static boolean clearCorner(c p,int x,int y,int at){
++  if(p.delay<8||Town.ground[at]!=1||p.dest!=at)return false;
++  int cx=at%Town.cols*24+12,cy=at/Town.cols*24+12;
++  if(x==cx&&y==cy)return false;
++  boolean exit=false;
++  for(int d=0;d<4;d++)if(linked(at,at+Town.stride[d])&&Town.ground[at+Town.stride[d]]!=1)exit=true;
++  if(!exit)return false;
++  for(int j=0;j<2;j++){
++   int u=x+(j==0?Math.max(-3,Math.min(3,cx-x)):0);
++   int v=y+(j==1?Math.max(-3,Math.min(3,cy-y)):0);
++   if(x==u&&y==v||Town.index(u,v)!=at||Town.occupied(x,y,u,v)||Town.near(f.bI,u,v,18))continue;
++   boolean gain=false,ok=true;
++   for(c q=f.eK[2];q!=null;q=q.o)if(q!=p&&q.j[0]>0&&Town.near(q,x,y,27)){
++    int a=Math.abs((q.a>>8)-x),b=Math.abs((q.b>>8)-y),i=Math.abs((q.a>>8)-u),k=Math.abs((q.b>>8)-v);
++    if(i<16&&k<22&&(i<a||k<b)){ok=false;break;}
++    if(a<16&&b<22&&(i>a||k>b))gain=true;
++   }
++   if(!ok||!gain)continue;
++   p.a=u<<8;p.b=v<<8;p.i(u>x?0:u<x?8:v>y?12:4);p.delay=0;return true;
++  }
++  return false;
++ }
++ static void landing(c p,int x,int y,int at){
++  if(p.delay<6||p.dest!=at||Town.ground[at]!=1)return;
++  int cx=at%Town.cols*24+12,cy=at/Town.cols*24+12;
++  if(x==cx&&y==cy)return;
++  for(c other=f.eK[2];other!=null;other=other.o){
++   if(other==p||other.j[0]<=0||!Town.near(other,cx,cy,20))continue;
++   int ox=other.a>>8,oy=other.b>>8;
++   if((ox-x)*(cx-x)+(oy-y)*(cy-y)<=0)continue;
++   for(int a=0;a<3;a++){
++    int d=(Town.dir(p)+(a==0?0:a==1?1:3))&3,to=at+Town.stride[d];
++    if(!linked(at,to)||Town.ground[to]!=1||(cx-x)*Town.dx[d]+(cy-y)*Town.dy[d]>0)continue;
++    int u=cx+Town.dx[d]*24,v=cy+Town.dy[d]*24;
++    if(Town.near(f.bI,u,v,19)||Town.occupied(x,y,u,v))continue;
++    boolean free=true;
++    for(c q=f.eK[2];q!=null;q=q.o)if(q!=p&&q.j[0]>0&&Town.near(q,u,v,18)){free=false;break;}
++    if(free){p.dest=to;p.i(d*4);p.delay=0;return;}
++   }
++   return;
++  }
++ }
+  static void walk(c p){
++  if(Curb.approach(p))return;
+   if(Justice.detained(p)){stop(p);return;}
+   if(handling(p))return;
+   if(!idle(p)){Town.walk(p);return;}
+@@ -248,15 +318,8 @@
+   if(Town.net[idx]!=0){
+    if(p.city!=1||!linked(idx,p.dest)){p.city=1;p.dest=idx;}
+   }
+-  // At a zebra centre Town.next only considers the forward edge. If a
+-  // stopped vehicle blocks it, return along the same marked crossing.
+-  if(f.du<0&&(Town.ground[idx]&12)!=0&&p.delay>=11&&p.h==0&&x%24==12&&y%24==12){
+-   int d=Town.dir(p),ux=Town.dx[d],uy=Town.dy[d],back=idx-Town.stride[d];
+-   if(linked(idx,back)&&(Town.occupied(x,y,x+12*ux,y+12*uy)||Town.occupied(x,y,x+24*ux,y+24*uy))
+-     &&!Town.occupied(x,y,x-12*ux,y-12*uy)&&!Town.occupied(x,y,x-24*ux,y-24*uy)){
+-    p.dest=back;p.i((d^2)*4);
+-   }
+-  }
++  // Finish committed crossings even on phase changes. Physical collision guards stay in Town.walk.
++  if(Town.ground[idx]==1){if(clearCorner(p,x,y,idx))return;landing(p,x,y,idx);}else resumeWalk(p,x,y,idx);
+   int a0=p.a,b0=p.b;
+   Town.walk(p);
+   int to=Town.index(p.a>>8,p.b>>8);
+@@ -282,7 +345,11 @@
+   else {p.city=2;p.homeX=p.a;p.homeY=p.b;}
+   return true;
+  }
+- static boolean streetPick(boolean b){return Town.pick(b&&!free());}
++ static boolean streetPick(boolean b){
++  if(b||!free()||f.cb>0||!Ways.ready)return Town.pick(b&&!free());
++  Crowd.selecting=true;
++  try{return Town.pick(false);}finally{Crowd.selecting=false;}
++ }
+  static void hit(c p,int ev,c src){
+   if(p.ems>=2&&((ev&255)==6||(ev&255)==9||(ev&255)==11))Justice.alarm(p,src);
+   if((ev&255)==11&&free()&&src==f.bI&&src.i[0]==3&&f.cb==0&&ambient(p)&&cop(p))Town.report();
+@@ -332,7 +399,7 @@
+   if(Town.nextVan&&(p.e&32)==0)colors(p);
+   Town.nextVan=false;
+  }
+- static void aid(){Justice.aid();}
++ static void aid(){Justice.aid();Curb.before();}
+  static void body(d sprite,Graphics g,c p){
+   if(p.i[0]==8&&cop(p)&&p.h==0&&(p.e&0x418)==0&&p.i[12]==1&&(sprite.d-164)%11==0){
+    sprite.e=0;sprite.f=0;
+--- /dev/null
++++ src/Ways.java
+@@ -0,0 +1,81 @@
++import java.io.DataInputStream;
++import java.io.IOException;
++import javax.microedition.lcdui.Image;
++// Local metadata is indexed in world pixels. Tile indices are always unsigned.
++final class Ways {
++ static short[] zone,entry,walk,lamp,front,ids,span,edges,turns;
++ static int[] colors;
++ static Image[] day,dusk;
++ static boolean ready;
++ static short[] group(DataInputStream s,int width)throws IOException{
++  short[] a=new short[width*s.readUnsignedShort()];
++  for(int i=0;i<a.length;i++)a[i]=s.readShort();
++  return a;
++ }
++ static void load(){
++  ready=false;day=dusk=null;ids=null;
++  try{
++   Hull.load();
++   Class cls=new Ways().getClass();Crowd.load(cls);
++   DataInputStream in=new DataInputStream(cls.getResourceAsStream(f.bK==0?"/roads0":"/roads1"));
++   short[] bays,events;
++   try{
++    if(in.readUnsignedShort()!=1404)throw new IOException();
++    zone=group(in,7);entry=group(in,7);walk=group(in,6);lamp=group(in,2);
++    bays=group(in,4);front=group(in,40);span=group(in,3);events=group(in,2);
++    edges=group(in,4);turns=group(in,3);
++    if(span.length*7!=zone.length*12)throw new IOException();
++    if(lamp.length*3!=Town.signals.length*2)throw new IOException();
++   }finally{in.close();}
++   in=new DataInputStream(cls.getResourceAsStream(f.bK==0?"/paint0":"/paint1"));
++   try{
++    colors=new int[in.readUnsignedShort()+1];
++    for(int i=1;i<colors.length;i++)colors[i]=in.readInt()|0xff000000;
++    int count=in.readUnsignedShort();
++    day=new Image[count];dusk=new Image[count];
++    int[] buf=new int[576];
++    for(int i=0;i<count;i++){
++     int pos=0;
++     for(int n=in.readUnsignedShort();n>0;n--){
++      int len=in.readUnsignedShort(),rgb=colors[in.readUnsignedByte()];
++      while(len-->0)buf[pos++]=rgb;
++     }
++     if(pos!=576)throw new IOException();
++     day[i]=Image.createRGBImage(buf,24,24,true);
++     for(int j=0;j<576;j++)if(buf[j]!=0)buf[j]=a.e(buf[j]);
++     dusk[i]=Image.createRGBImage(buf,24,24,true);
++    }
++    ids=group(in,2);
++   }finally{in.close();}
++   for(int i=0;i<bays.length;i+=4){
++    short[] a=f.aJ[bays[i]];int at=bays[i+1]*3;
++    a[at]=bays[i+2];a[at+1]=bays[i+3];
++   }
++   // Town.attempt and Town.after require a match to within one pixel.
++   // Use absolute, idempotent anchors on each load, including an RMS restore.
++   int[] slots=Town.slots();
++   if(slots.length!=events.length*3)throw new IOException();
++   for(int i=0;i<events.length;i+=2){
++    slots[i*3]=events[i];slots[i*3+1]=events[i+1];
++   }
++   Right.init();ready=true;
++  }catch(IOException fail){throw new RuntimeException();}
++ }
++ static int index(int cell){
++  int i=0,j=ids.length/2-1;
++  while(i<=j){
++   int m=(i+j)>>>1,v=ids[m*2]&65535;
++   if(v==cell)return ids[m*2+1];
++   if(v<cell)i=m+1;else j=m-1;
++  }
++  return -1;
++ }
++ static void tile(int x,int y){
++  if(!ready||x<0||y<0||x>=Town.cols||y>=Town.rows)return;
++  int i=index(y*Town.cols+x);
++  if(i<0)return;
++  int u=f.dJ?x*24-(f.ep+f.fz):x%11*24;
++  int v=f.dJ?y*24-(f.eq+f.fA):y%13*24;
++  f.fk.drawImage((a.H?dusk:day)[i],u,v,20);
++ }
++}
