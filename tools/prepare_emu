@@ -1,0 +1,18 @@
+set -eu
+cd "$(dirname "$0")"/../..
+mkdir -p tester emu/classes
+cp roads/emu_src/*java roads/emu_src/launch* roads/emu_src/{checkmenu3,zonekeys,fixturemenu} emu/
+cp roads/emu_src/{Probe,Cross,Rewards,Sweep}.java tester/
+cd emu
+if ! test -s free.zip;then curl -fsSL "https://codeload.github.com/hex007/freej2me/zip/refs/heads/master" -o free.zip;fi
+if ! test -s micro.jar;then curl -fsSL "https://repo.maven.apache.org/maven2/org/microemu/microemulator/2.0.4/microemulator-2.0.4.jar" -o micro.jar;fi
+echo 'dbd5f3eb8365d3e839d6a203149e0e3776fc1a0585e16ac1fc23f76c9fcae1c6  micro.jar
+3575e5b3fc7ac29a8ba19d70682fbea167b8a1662655b17355977f585831335f  free.zip'|sha256sum -c
+unzip -qo free.zip
+compile_emulator(){ java -m jdk.compiler/com.sun.tools.javac.Main "$@"; }
+find freej2me-master/src -name '*.java'|sort > files
+compile_emulator -source 8 -target 8 -Xlint:-options -encoding UTF-8 -d classes @files
+compile_emulator -cp classes:. Drive.java Extra.java ZoneDrive.java ../tester/*.java
+mkdir -p probe
+compile_emulator -source 8 -target 8 -Xlint:-options -cp classes:../roads/base.jar:. -d probe Fixtures.java
+compile_emulator -cp micro.jar:. Micro.java
