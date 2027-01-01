@@ -1,0 +1,6 @@
+PERMIT prior=486 held=486 cleared=486 shared=3 checks=1956 failed=0
+FACADE angles=32 positions=1792 checks=1802 failed=0
+SPLIT held=56 redTicks=18480 passed=56 lastExit=52 checks=112 failed=0
+Joined count=2 checks=16 failed=0
+FeederOrder checks=100 failed=0
+Feeder checks=60 failed=0
