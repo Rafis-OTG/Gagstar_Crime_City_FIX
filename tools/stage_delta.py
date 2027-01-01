@@ -3,7 +3,12 @@ import sys,hashlib,zipfile,shutil,json
 tag=sys.argv[1]
 src=Path('deliver/Gangstar_v14_'+tag+'.zip');root=Path('gitstage')
 dst=root/'snapshots'/tag;dst.mkdir(parents=True,exist_ok=True)
-base=Path('recovered/Gangstar_v14_G4.zip')
+parent=sys.argv[2] if len(sys.argv)>2 else 'G4'
+if not parent.isalnum() or tag==parent:raise ValueError(parent)
+base=Path(('recovered' if parent=='G4' else 'deliver')+'/Gangstar_v14_'+parent+'.zip')
+if parent!='G4':
+ if not (root/'snapshots'/parent/'files.sha256').is_file():raise ValueError('missing parent snapshot')
+ (dst/'parent.txt').write_text(parent+'\n',encoding='ascii')
 with zipfile.ZipFile(base) as old,zipfile.ZipFile(src) as z,zipfile.ZipFile(dst/'changes.zip','w',zipfile.ZIP_DEFLATED,compresslevel=7) as new:
  o={x.filename:x for x in old.infolist()}
  hashes={}
